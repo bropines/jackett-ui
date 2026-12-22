@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { ConfigFieldControl } from "./ConfigFieldControl";
 import { describeSaveError, isDirty, mergeFormState, toFields, toFormState, type FieldValue, type FormState, type SaveErrorInfo } from "./fields";
 import { isVagueError, saveErrorFromLogs } from "./logError";
+import { loadConfigSchema, saveConfigSchema } from "./schemaCache";
 
 export interface IndexerConfigPanelProps {
   id: string;
@@ -48,11 +49,13 @@ export function IndexerConfigPanel({ id, title, isNew, enabled = true, onSaved, 
     enabled,
   });
 
-  const [fields, setFields] = useState<ConfigField[] | null>(null);
-  const [state, setState] = useState<FormState>([]);
-  const [initial, setInitial] = useState<FormState>([]);
+  const [cached] = useState<ConfigField[] | null>(() => loadConfigSchema(id));
+  const [fields, setFields] = useState<ConfigField[] | null>(cached);
+  const [state, setState] = useState<FormState>(() => (cached ? toFormState(cached) : []));
+  const [initial, setInitial] = useState<FormState>(() => (cached ? toFormState(cached) : []));
   const [synced, setSynced] = useState<ConfigField[] | undefined>(undefined);
   const [saveError, setSaveError] = useState<SaveErrorInfo | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   // Sync server data into the form (first load, or a re-fetch for a new captcha that keeps user input).
@@ -62,6 +65,21 @@ export function IndexerConfigPanel({ id, title, isNew, enabled = true, onSaved, 
     setInitial(toFormState(query.data));
     setFields(query.data);
   }
+
+  useEffect(() => {
+    if (query.data) saveConfigSchema(id, query.data);
+  }, [id, query.data]);
+
+  const awaitingLive = synced === undefined && query.isFetching;
+
+  useEffect(() => {
+    if (!awaitingLive) {
+      setSlowLoad(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlowLoad(true), 1500);
+    return () => window.clearTimeout(t);
+  }, [awaitingLive]);
 
   const dirty = fields !== null && isDirty(initial, state);
 
@@ -152,6 +170,17 @@ export function IndexerConfigPanel({ id, title, isNew, enabled = true, onSaved, 
           </Callout>
         )}
 
+        {fields && awaitingLive && (
+          <div className="mb-4 flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+            <span>
+              {slowLoad
+                ? "Синхронизирую поля и капчу с трекером (может идти проверка Cloudflare) — вводить данные уже можно."
+                : "Обновляю поля и капчу с трекера…"}
+            </span>
+          </div>
+        )}
+
         {fields ? (
           <form id={formId} onSubmit={onSubmit} className="space-y-4" noValidate>
             {fields.map((f, i) => (
@@ -177,6 +206,12 @@ export function IndexerConfigPanel({ id, title, isNew, enabled = true, onSaved, 
                 <Skeleton className="h-9 w-full" />
               </div>
             ))}
+            {slowLoad && (
+              <p className="flex items-center gap-2 pt-1 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                <span>Запрашиваю форму у трекера (может идти проверка Cloudflare или капча)…</span>
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -199,9 +234,9 @@ export function IndexerConfigPanel({ id, title, isNew, enabled = true, onSaved, 
           <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
             Отмена
           </Button>
-          <Button type="submit" form={formId} disabled={!fields || busy}>
-            {busy && <Loader2 className="animate-spin" />}
-            {busy ? "Подключаюсь к трекеру…" : isNew ? "Добавить" : "Сохранить"}
+          <Button type="submit" form={formId} disabled={!fields || busy || synced === undefined}>
+            {(busy || (fields !== null && awaitingLive)) && <Loader2 className="animate-spin" />}
+            {busy ? "Подключаюсь к трекеру…" : fields !== null && awaitingLive ? "Жду ответ трекера…" : isNew ? "Добавить" : "Сохранить"}
           </Button>
         </div>
       </div>

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, type ConfigField } from "@/api";
 
 import { IndexerConfigDialog } from "./IndexerConfigDialog";
+import { clearConfigSchema, saveConfigSchema } from "./schemaCache";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -20,7 +21,10 @@ function wrap(ui: ReactNode) {
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearConfigSchema();
+});
 
 describe("IndexerConfigDialog", () => {
   it("renders the form, masks secrets and posts the full list on save", async () => {
@@ -104,5 +108,32 @@ describe("IndexerConfigDialog", () => {
     expect(await screen.findByText("Future")).toBeInTheDocument();
     expect(screen.getByText("abc")).toBeInTheDocument();
     expect(screen.getByText("Нужна Google reCAPTCHA")).toBeInTheDocument();
+  });
+
+  it("shows cached fields immediately, preserves typed input, and unlocks save after live sync", async () => {
+    saveConfigSchema("rutracker", rutracker);
+    let resolveLive!: (v: ConfigField[]) => void;
+    vi.spyOn(api, "indexerConfig").mockReturnValue(
+      new Promise<ConfigField[]>((resolve) => {
+        resolveLive = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+
+    wrap(<IndexerConfigDialog indexerId="rutracker" indexerName="RuTracker" isNew onOpenChange={() => undefined} />);
+
+    // Fields are visible immediately before api.indexerConfig resolves.
+    const username = screen.getByLabelText("Username");
+    const password = screen.getByLabelText("Password");
+    expect(screen.getByRole("button", { name: "Жду ответ трекера…" })).toBeDisabled();
+
+    await user.type(username, "typed-user");
+    await user.type(password, "typed-pass");
+
+    resolveLive(structuredClone(rutracker));
+
+    expect(await screen.findByRole("button", { name: "Добавить" })).toBeEnabled();
+    expect(screen.getByLabelText("Username")).toHaveValue("typed-user");
+    expect(screen.getByLabelText("Password")).toHaveValue("typed-pass");
   });
 });
